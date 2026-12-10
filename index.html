@@ -395,6 +395,31 @@ input[type=file]{display:none}
   <button class="btn-p" id="run-btn" onclick="run()" disabled>Upload data first</button>
 </div>
 
+<!-- BACKTEST -->
+<div class="card">
+  <div class="ct"><span class="sp">Test</span> Backtest &amp; auto-tune</div>
+  <div style="font-size:11px;color:var(--t2);margin-bottom:7px">Walk-forward test: for each of the last ~400 draws, every layer predicts using <b>only earlier draws</b>. Shows which layers beat random chance — and which don't.</div>
+  <button class="btn btn-g" id="bt-btn" onclick="runBacktest()" disabled>🧪 Run backtest</button>
+  <div id="bt-out"></div>
+  <button class="btn" id="bt-tune" onclick="tuneWeights()" style="display:none;width:100%;margin-top:7px;padding:9px">⚙️ Auto-tune weights (train 70% / validate 30%)</button>
+</div>
+
+
+<!-- SMART ENGINE -->
+<div class="card">
+  <div class="ct"><span class="sp">Smart</span> Self-calibrating engine</div>
+  <div style="font-size:11px;color:var(--t2);margin-bottom:7px">Stacks the layers by how much probability they gave to the <b>numbers that were actually drawn</b> (out-of-sample), shrinks toward uniform when there is no real edge, then searches (simulated annealing) for tickets that fit the model <b>and</b> avoid the patterns other players over-pick.</div>
+  <div class="wr"><label>Anti-crowd strength</label><input type="range" min="0" max="100" value="60" id="w-pop" oninput="sv(this,'wv-pop')"><span class="wv" id="wv-pop">60</span></div>
+  <button class="btn btn-g" id="sm-btn" onclick="runSmart()" style="margin-top:8px" disabled>🧠 Run Smart Engine</button>
+  <div id="sm-out"></div>
+  <div class="div"></div>
+  <div class="ct">🎡 Coverage wheel</div>
+  <div style="font-size:11px;color:var(--t2);margin-bottom:6px">Takes the engine's top N numbers and builds the smallest ticket set (greedy cover) that guarantees a match-3 whenever 4 of them are drawn.</div>
+  <div class="wr"><label>Numbers in wheel</label><input type="range" min="8" max="12" value="10" id="w-wheel" oninput="sv(this,'wv-wheel')"><span class="wv" id="wv-wheel">10</span></div>
+  <button class="btn" id="wh-btn" onclick="buildWheel()" style="width:100%;margin-top:7px;padding:9px" disabled>🎡 Build wheel</button>
+  <div id="wh-out"></div>
+</div>
+
 <!-- RESULTS -->
 <div id="results" style="display:none">
   <div class="disc">⚠️ Statistical analysis only. The lottery is truly random. No method guarantees results. This engine applies 9 mathematical layers to find the statistically best-supported numbers from your data.</div>
@@ -643,7 +668,7 @@ function parseCSV(text,fname){
   const sep=detectSep(lines[0]);
   const rawH=lines[0].split(sep).map(c=>c.trim().replace(/^["'`]+|["'`]+$/g,''));
   const hdr=rawH.map(c=>c.toLowerCase().replace(/[^a-z0-9]/g,''));
-  let ci={n1:-1,n2:-1,n3:-1,n4:-1,n5:-1,n6:-1,bn:-1,yyyy:-1,day:-1,date:-1};
+  let ci={n1:-1,n2:-1,n3:-1,n4:-1,n5:-1,n6:-1,bn:-1,yyyy:-1,day:-1,date:-1,no:-1};
   const bnNames=['bn','bonus','bonusball','bonusnumber','bounceball'];
   hdr.forEach((h,i)=>{
     if(['n1','ball1','number1','num1'].includes(h))ci.n1=i;
@@ -655,6 +680,7 @@ function parseCSV(text,fname){
     else if(bnNames.includes(h))ci.bn=i;
     else if(['yyyy','year'].includes(h))ci.yyyy=i;
     else if(h==='day')ci.day=i;
+    else if(['no','drawno','drawnumber','draw','id'].includes(h))ci.no=i;
     else if(['date','drawdate','draw_date','drawingdate'].includes(h))ci.date=i;
   });
   const namedOk=ci.n1>=0&&ci.n2>=0&&ci.n3>=0&&ci.n4>=0&&ci.n5>=0&&ci.n6>=0;
@@ -663,8 +689,9 @@ function parseCSV(text,fname){
   const dayNames=['Sun','Mon','Tue','Wed','Thu','Fri','Sat'];
   for(let i=start;i<lines.length;i++){
     const cols=lines[i].split(sep).map(c=>c.trim().replace(/^["'`]+|["'`]+$/g,''));
-    let main,bonus=null,yr=null,day=null;
+    let main,bonus=null,yr=null,day=null,ord=null;
     if(namedOk){
+      if(ci.no>=0){const v=parseInt(cols[ci.no]||'');if(!isNaN(v))ord=v;}
       main=[ci.n1,ci.n2,ci.n3,ci.n4,ci.n5,ci.n6].map(idx=>parseInt(cols[idx]||''));
       if(ci.bn>=0&&cols[ci.bn]){const b=parseInt(cols[ci.bn]);if(!isNaN(b)&&b>=1&&b<=POOL)bonus=b;}
       if(ci.yyyy>=0){const y=parseInt(cols[ci.yyyy]||'');if(y>1990&&y<2100)yr=y;}
@@ -674,6 +701,7 @@ function parseCSV(text,fname){
         if(dt&&!isNaN(dt)){
           if(!day)day=dayNames[dt.getDay()];
           if(!yr)yr=dt.getFullYear();
+          if(ord===null)ord=dt.getTime();
         }
         if(!yr){const dm=cols[ci.date].match(/\b(19|20)\d{2}\b/);if(dm)yr=parseInt(dm[0]);}
       }
@@ -682,7 +710,7 @@ function parseCSV(text,fname){
       for(const c of cols){
         const dm=c.match(/\b(19|20)\d{2}\b/);if(dm)yr=parseInt(dm[0]);
         const dt=parseDate(c);
-        if(dt&&!isNaN(dt)){if(!day)day=dayNames[dt.getDay()];if(!yr)yr=dt.getFullYear();}
+        if(dt&&!isNaN(dt)){if(!day)day=dayNames[dt.getDay()];if(!yr)yr=dt.getFullYear();if(ord===null)ord=dt.getTime();}
         const n=parseInt(c);
         if(!isNaN(n)&&n>=1&&n<=POOL)nums.push(n);
       }
@@ -692,25 +720,32 @@ function parseCSV(text,fname){
     if(!main||main.length!==6)continue;
     if(main.some(n=>isNaN(n)||n<1||n>POOL)){skipped.push(i+1);continue;}
     if(new Set(main).size<6){skipped.push(i+1);continue;}
-    draws.push({main,bonus,yr,day});
+    draws.push({main,bonus,yr,day,ord});
     if(yr&&yr>1990&&yr<2100)years.push(yr);
   }
+  // Engine needs oldest → newest. Detect newest-first files (e.g. Kaggle drawn.csv) and reverse them.
+  let reversed=false;
+  const od=draws.filter(d=>d.ord!==null);
+  if(od.length>draws.length*0.9&&od[0].ord>od[od.length-1].ord){draws.reverse();reversed=true;}
   if(draws.length<5)return{err:`Only ${draws.length} valid draws found. Need 5+. Check numbers are in range 1–${POOL}.`};
-  return{draws,skipped,ymin:years.length?Math.min(...years):null,ymax:years.length?Math.max(...years):null};
+  return{draws,skipped,reversed,ymin:years.length?Math.min(...years):null,ymax:years.length?Math.max(...years):null};
 }
 function applyResult(res,fname){
   const st=$('fstat');
   if(res.err){st.innerHTML=`<div class="err">${res.err}</div>`;return;}
   PD=res.draws;YMN=res.ymin;YMX=res.ymax;lastDraw=PD[PD.length-1];
+  PD.forEach((d,i)=>d.idx=i);BT=null;$('bt-out').innerHTML='';$('bt-tune').style.display='none';
+  $('bt-btn').disabled=false;$('bt-btn').textContent='🧪 Run backtest';$('sm-btn').disabled=false;
   $('ptxt').textContent='[First rows]\n'+PD.slice(0,3).map(d=>'['+d.main.join(',')+'] bn:'+(d.bonus||'-')+' yr:'+(d.yr||'-')+' day:'+(d.day||'-')).join('\n')+(PD.length>3?'\n… ('+PD.length+' total)':'');
   $('fprev').style.display='block';
   $('dcbadge').innerHTML=`<span style="color:var(--gn)">✓</span> ${PD.length} draws${YMN?' ('+YMN+'–'+YMX+')':''}`;
   st.innerHTML=`<div class="ok">✓ <b>${res.draws.length} draws</b> from ${fname}`+(YMN?` · ${YMN}–${YMX}`:'')+
-    (res.skipped&&res.skipped.length?` · ${res.skipped.length} skipped`:'')+`</div>`;
+    (res.skipped&&res.skipped.length?` · ${res.skipped.length} skipped`:'')+
+    (res.reversed?' · <b>reordered newest-first → oldest-first</b>':'')+`</div>`;
   const btn=$('run-btn');btn.disabled=false;btn.textContent='🔍 Analyse & Predict (9 layers)';
 }
 function clearFile(){
-  PD=[];lastDraw=null;$('fstat').innerHTML='';$('fprev').style.display='none';$('fi').value='';
+  PD=[];lastDraw=null;BT=null;$('bt-out').innerHTML='';$('bt-tune').style.display='none';$('bt-btn').disabled=true;$('sm-btn').disabled=true;$('sm-out').innerHTML='';$('wh-btn').disabled=true;$('wh-out').innerHTML='';SMART=null;$('fstat').innerHTML='';$('fprev').style.display='none';$('fi').value='';
   $('results').style.display='none';
   $('run-btn').disabled=true;$('run-btn').textContent='Upload data first';
 }
@@ -753,6 +788,314 @@ async function smartFetch(){
   btn.disabled=false;btn.textContent='🔍 Fetch All UK Lotto History (1994–Today)';
 }
 
+// ─── LAYER ENGINE (pure: no DOM access, so it can be back-tested) ───
+const UI_KEYS=['freq','gap','cdm','markov','pair','pos','dow','dr'];
+const LAYER_KEYS=[...UI_KEYS,'hot','rev','cyc','lag2'];
+const LAYER_NAMES={freq:'Recency frequency',gap:'Gap Z-score',cdm:'CDM Bayesian',markov:'Markov chain',pair:'Pair affinity',pos:'Positional',dow:'Day-of-week',dr:'Digital root/ending',hot:'Hot streak (last 40)',rev:'Mean reversion',cyc:'Gap cycle',lag2:'Markov lag-2'};
+const BASE=K*K/POOL; // expected hits of any 6 numbers vs a draw = 0.610
+function getWeights(){const w={};for(const k of LAYER_KEYS)w[k]=($('tog-'+k)&&aOn(k))?aW('w-'+k):0;return w;}
+function combine(L,W){
+  const tot=LAYER_KEYS.reduce((a,k)=>a+W[k],0)||1;
+  const out=new Array(POOL+1).fill(0);
+  for(let n=1;n<=POOL;n++){let s=0;for(const k of LAYER_KEYS)if(W[k])s+=W[k]*L.layers[k][n];out[n]=s/tot;}
+  return out;
+}
+function activeDraws(){
+  if(tDay==='all')return PD;
+  const f=PD.filter(d=>d.day&&d.day.toLowerCase().startsWith(tDay.toLowerCase()));
+  return f.length>=10?f:PD;
+}
+// draws MUST be chronological (oldest → newest)
+function computeLayers(draws,P){
+  const D=draws.length,expGap=POOL/K,gapSig=Math.sqrt(expGap*(1-K/POOL));
+  const freq=new Array(POOL+1).fill(0),wFreq=new Array(POOL+1).fill(0),lastSeen=new Array(POOL+1).fill(-1);
+  const pm=[];for(let i=0;i<=POOL;i++)pm.push(new Uint16Array(POOL+1));
+  const posFreq=Array.from({length:K},()=>new Uint16Array(POOL+1));
+  const drFreq=new Array(10).fill(0),ldFreq=new Array(10).fill(0);
+  draws.forEach(({main},i)=>{
+    const w=Math.pow(1+P.recDecay,(i/D)*3);
+    const s=[...main].sort((a,b)=>a-b);
+    for(let x=0;x<K;x++){
+      const n=s[x];freq[n]++;wFreq[n]+=w;lastSeen[n]=i;posFreq[x][n]++;
+      drFreq[dRoot(n)]++;ldFreq[n%10]++;
+      for(let y=x+1;y<K;y++){pm[n][s[y]]++;pm[s[y]][n]++;}
+    }
+  });
+  const last=draws[D-1].main;
+  // extra layers: short-window hot streak, mean reversion, per-number gap cycle, lag-2 Markov
+  const W40=Math.min(40,D),hotC=new Array(POOL+1).fill(0);
+  for(let i=D-W40;i<D;i++)for(const n of draws[i].main)hotC[n]++;
+  const cycS=new Array(POOL+1).fill(0);
+  for(let n=1;n<=POOL;n++)if(freq[n]>0){const mg=D/freq[n],cg=lastSeen[n]<0?D:(D-1-lastSeen[n]);cycS[n]=Math.min(3,cg/mg);}
+  const lag2=new Array(POOL+1).fill(0);
+  if(D>=3){
+    const t2=[];for(let i=0;i<=POOL;i++)t2.push(new Uint16Array(POOL+1));
+    for(let i=0;i<D-2;i++)for(const a of draws[i].main)for(const b of draws[i+2].main)t2[a][b]++;
+    for(const a of draws[D-2].main)for(let b=1;b<=POOL;b++)lag2[b]+=t2[a][b];
+  }
+  // ② gap Z (positive only)
+  const gapScore=new Array(POOL+1).fill(0);
+  for(let n=1;n<=POOL;n++){const g=lastSeen[n]<0?D:(D-1-lastSeen[n]);gapScore[n]=Math.max(0,(g-expGap)/gapSig);}
+  // ③ CDM posterior
+  const cdmScore=new Array(POOL+1).fill(0);
+  for(let n=1;n<=POOL;n++)cdmScore[n]=(P.alpha+freq[n])/(P.alpha*POOL+D*K);
+  const cdmRanked=Array.from({length:POOL},(_,i)=>i+1).sort((a,b)=>cdmScore[b]-cdmScore[a]);
+  // ④ Markov: transitions measured on this (possibly day-filtered) sequence, started from ITS last draw
+  const trans=[];for(let i=0;i<=POOL;i++)trans.push(new Uint16Array(POOL+1));
+  for(let i=0;i<D-1;i++)for(const a of draws[i].main)for(const b of draws[i+1].main)if(a!==b)trans[a][b]++;
+  const markovScore=new Array(POOL+1).fill(0);
+  for(const a of last)for(let b=1;b<=POOL;b++)markovScore[b]+=trans[a][b];
+  // ⑤ pair affinity: P(b | a) averaged over the last draw's numbers (frequency-normalised, so it is no longer a copy of layer 1)
+  const pairAff=new Array(POOL+1).fill(0);
+  for(const a of last)for(let b=1;b<=POOL;b++)if(b!==a)pairAff[b]+=pm[a][b]/Math.max(1,freq[a]);
+  // ⑦ day-of-week bias
+  const dowScore=new Array(POOL+1).fill(0);
+  if(P.tDay&&P.tDay!=='all'){
+    const other=P.tDay==='Wed'?'Sat':'Wed';
+    const tD=P.allDraws.filter(d=>d.day&&d.day.toLowerCase().startsWith(P.tDay.toLowerCase()));
+    const oD=P.allDraws.filter(d=>d.day&&d.day.toLowerCase().startsWith(other.toLowerCase()));
+    if(tD.length>=10&&oD.length>=10){
+      const tF=new Array(POOL+1).fill(0),oF=new Array(POOL+1).fill(0);
+      tD.forEach(({main})=>main.forEach(n=>tF[n]++));oD.forEach(({main})=>main.forEach(n=>oF[n]++));
+      const tT=tD.length*K,oT=oD.length*K;
+      for(let n=1;n<=POOL;n++){const tR=tF[n]/tT,oR=oF[n]/oT;if(oR>0)dowScore[n]=Math.max(0,(tR-oR)/oR);}
+    }
+  }
+  // ⑧ positional
+  const posScore=new Array(POOL+1).fill(0);
+  for(let n=1;n<=POOL;n++){const tot=posFreq.reduce((a,pf)=>a+pf[n],0);if(tot>0)posScore[n]=Math.max(...posFreq.map(pf=>pf[n]))/tot;}
+  // ⑨ digital root / last digit
+  const drExp=D*K/9,ldExp=D*K/10,drScore=new Array(POOL+1).fill(0);
+  for(let n=1;n<=POOL;n++){
+    const drZ=Math.max(0,(drExp-drFreq[dRoot(n)])/Math.sqrt(Math.max(drExp,1)));
+    const ldZ=Math.max(0,(ldExp-ldFreq[n%10])/Math.sqrt(Math.max(ldExp,1)));
+    drScore[n]=(drZ+ldZ)/2;
+  }
+  const nWF=norm(wFreq),nGap=norm(gapScore),nCDM=norm(cdmScore),nMark=norm(markovScore),
+        nPair=norm(pairAff),nPos=norm(posScore),nDow=norm(dowScore),nDr=norm(drScore);
+  return{freq,wFreq,gapScore,cdmScore,cdmRanked,markovScore,pairAff,nWF,nGap,nCDM,nMark,nPair,nPos,nDow,nDr,
+    layers:{freq:nWF,gap:nGap,cdm:nCDM,markov:nMark,pair:nPair,pos:nPos,dow:nDow,dr:nDr,
+      hot:norm(hotC),rev:norm(hotC.map(v=>-v)),cyc:norm(cycS),lag2:norm(lag2)}};
+}
+
+// ─── WALK-FORWARD BACKTEST ───────────────────────────────────
+let BT=null;
+function topHits(arr,tgt){
+  const idx=[];for(let n=1;n<=POOL;n++)idx.push(n);
+  idx.sort((a,b)=>arr[b]-arr[a]||a-b);
+  let h=0;for(let i=0;i<K;i++)if(tgt.has(idx[i]))h++;return h;
+}
+function evalSteps(steps,scorer){
+  let s=0;for(const st of steps)s+=topHits(scorer(st),st.tgt);
+  const m=s/steps.length,se=Math.sqrt(0.5009/steps.length); // 0.5009 = hypergeometric variance of hits
+  return{m,z:(m-BASE)/se};
+}
+async function runBacktest(){
+  const btn=$('bt-btn');const draws=activeDraws();const D=draws.length;
+  if(D<120){toast('Need 120+ draws for a backtest');return;}
+  btn.disabled=true;
+  const N=Math.min(400,D-80),rd=parseInt($('w-rec').value)/100,al=parseInt($('w-alpha').value);
+  const steps=[];
+  for(let t=D-N;t<D;t++){
+    const hist=draws.slice(0,t);
+    const L=computeLayers(hist,{recDecay:rd,alpha:al,allDraws:PD.slice(0,hist[t-1].idx+1),tDay});
+    steps.push({L:L.layers,tgt:new Set(draws[t].main)});
+    if((t-(D-N))%20===0){btn.textContent='⏳ Backtesting '+Math.round((t-(D-N))/N*100)+'%';await new Promise(r=>setTimeout(r));}
+  }
+  BT={steps,N};btn.disabled=false;btn.textContent='🧪 Re-run backtest';
+  renderBT();
+}
+function btRow(label,r,extra=''){
+  const lift=((r.m/BASE-1)*100);
+  const col=r.z>=3?'var(--gn)':r.z<=-2?'var(--rd)':'var(--t2)';
+  return`<div class="src"><div><div class="sn">${label}</div><div class="sd">${r.m.toFixed(3)} hits/draw · ${lift>=0?'+':''}${lift.toFixed(1)}% vs chance${extra}</div></div><div class="ss" style="background:none;color:${col}">z=${r.z.toFixed(2)}</div></div>`;
+}
+function renderBT(extra=''){
+  const st=BT.steps,W=getWeights();
+  let h=`<div class="ib2" style="margin-top:8px"><b>${BT.N} unseen draws</b>, each predicted using only earlier draws. Random pick = <b>${BASE.toFixed(3)}</b> hits per 6-number set. |z|&lt;2 means indistinguishable from luck; with 8 layers tested, only z≥3 is convincing.</div><div style="margin-top:7px">`;
+  let best=-9;
+  for(const k of LAYER_KEYS){const r=evalSteps(st,s=>s.L[k]);best=Math.max(best,r.z);h+=btRow(LAYER_NAMES[k],r);}
+  const c=evalSteps(st,s=>combine({layers:s.L},W));
+  h+=btRow('<b>Composite (your current weights)</b>',c)+'</div>';
+  h+=`<div class="${best>=3?'ok':'inf'}" style="margin-top:7px">${best>=3?'At least one layer shows a real edge — see z above.':'No layer is statistically distinguishable from random chance on this data. That is the expected result for a fair lottery; treat all predictions as entertainment.'}</div>`+extra;
+  $('bt-out').innerHTML=h;
+  $('bt-tune').style.display='block';
+}
+function setLayer(k,on,val){
+  const t=$('tog-'+k);if(!t)return;t.classList.toggle('on',on);t.classList.toggle('off',!on);
+  if(val!=null){$('w-'+k).value=val;$('wv-'+k).textContent=val;}
+}
+function tuneWeights(){
+  if(!BT)return;
+  const sp=Math.floor(BT.steps.length*0.7),tr=BT.steps.slice(0,sp),va=BT.steps.slice(sp);
+  const zs={};let any=false;
+  for(const k of UI_KEYS){zs[k]=evalSteps(tr,s=>s.L[k]).z;if(zs[k]>0.5)any=true;}
+  if(!any){toast('No layer beat chance in the training window — weights unchanged');return;}
+  for(const k of UI_KEYS){
+    if(zs[k]>0.5)setLayer(k,true,Math.max(10,Math.round(Math.min(1,zs[k]/3)*100)));
+    else setLayer(k,false);
+  }
+  const W=getWeights();
+  const v=evalSteps(va,s=>combine({layers:s.L},W));
+  renderBT(`<div class="ib2" style="margin-top:8px"><b>Tuned on older ${sp} draws, validated on newest ${va.length}:</b><br>`+
+    `out-of-sample ${v.m.toFixed(3)} hits/draw vs ${BASE.toFixed(3)} chance (z=${v.z.toFixed(2)}). `+
+    `${v.z>=2?'Holds up out-of-sample.':'Does not hold up out-of-sample — the tuned edge was likely noise (overfitting).'}</div>`);
+  toast('Weights tuned — re-run Analyse');
+}
+
+// ─── SMART ENGINE: log-score stacking + anti-popularity annealing ───
+let SMART=null,WHEEL=null;
+function probsFromScore(s,tau){
+  const p=new Array(POOL+1).fill(0);let z=0;
+  for(let n=1;n<=POOL;n++)z+=p[n]=Math.exp(tau*s[n]);
+  for(let n=1;n<=POOL;n++)p[n]/=z;return p;
+}
+function stepLL(p,tgt){let s=0;for(const n of tgt)s+=Math.log(p[n]);return s/K;}
+function fitStack(steps){
+  const sp=Math.floor(steps.length*0.7),tr=steps.slice(0,sp),va=steps.slice(sp);
+  const taus=[1,2,3,5,8,12],U=1/POOL;
+  // 1) per-layer temperature (τ=0 ≡ uniform → layer dropped)
+  const comps=[];
+  for(const k of LAYER_KEYS){
+    let bt=0,bl=Math.log(U)*tr.length;
+    for(const tau of taus){let l=0;for(const st of tr)l+=stepLL(probsFromScore(st.L[k],tau),st.tgt);if(l>bl+1e-6){bl=l;bt=tau;}}
+    if(bt>0)comps.push({k,tau:bt});
+  }
+  const PP=comps.map(c=>steps.map(st=>probsFromScore(st.L[c.k],c.tau)));
+  const C=comps.length+1;let w=new Array(C).fill(1/C);
+  const mixP=(t,n,w)=>{let s=w[0]*U;for(let c=1;c<C;c++)s+=w[c]*PP[c-1][t][n];return s;};
+  // 2) EM stacking weights on the training window (simplex, uniform included)
+  for(let it=0;it<80;it++){
+    const acc=new Array(C).fill(0);
+    for(let t=0;t<sp;t++)for(const n of steps[t].tgt){
+      const parts=[w[0]*U];for(let c=1;c<C;c++)parts.push(w[c]*PP[c-1][t][n]);
+      const d=parts.reduce((a,b)=>a+b,0);for(let c=0;c<C;c++)acc[c]+=parts[c]/d;
+    }
+    w=acc.map(a=>a/(sp*K));
+  }
+  // 3) shrinkage λ toward uniform, chosen on the held-out 30%
+  let bestL=0,bestG=0,bestZ=0;
+  for(let lam=0;lam<=1.0001;lam+=0.1){
+    const d=[];
+    for(let t=sp;t<steps.length;t++){let s=0;for(const n of steps[t].tgt)s+=Math.log((1-lam)*U+lam*mixP(t,n,w))-Math.log(U);d.push(s/K);}
+    const m=d.reduce((a,b)=>a+b,0)/d.length,sd=Math.sqrt(d.reduce((a,b)=>a+(b-m)*(b-m),0)/d.length)||1e-9;
+    if(m>bestG){bestG=m;bestL=lam;bestZ=m/(sd/Math.sqrt(d.length));}
+  }
+  if(bestZ<2){bestL=0;} // not significant out-of-sample → trust uniform
+  return{comps,w,lambda:bestL,gain:bestG,z:bestZ,valN:va.length};
+}
+// How "crowded" a combination is: patterns real players over-pick (higher = more shared jackpots)
+function popPenalty(set){
+  const s=[...set].sort((a,b)=>a-b);let pen=0;
+  const lo31=s.filter(n=>n<=31).length,lo12=s.filter(n=>n<=12).length;
+  pen+=Math.max(0,lo31-3)*0.55+Math.max(0,lo12-2)*0.45;
+  let run=1,ap=1;
+  for(let i=1;i<6;i++){
+    run=(s[i]-s[i-1]===1)?run+1:1;if(run>=3)pen+=0.9;
+    if(i>=2){ap=(s[i]-s[i-1]===s[i-1]-s[i-2])?ap+1:1;if(ap>=2)pen+=1.0;}
+  }
+  const ends={};s.forEach(n=>ends[n%10]=(ends[n%10]||0)+1);
+  if(Math.max(...Object.values(ends))>=3)pen+=0.5;
+  if(s.every(n=>n%2)||s.every(n=>!(n%2)))pen+=0.5;
+  if(s.every(n=>n%5===0))pen+=1;
+  const sum=s.reduce((a,b)=>a+b,0);if(sum<110)pen+=0.6;
+  if(s.includes(7))pen+=0.15;
+  return pen;
+}
+function annealSet(logp,opts){
+  const {gamma,avgSum,sumStd,avoid}=opts;
+  const obj=set=>{
+    let j=0;for(const n of set)j+=logp[n];
+    const sum=set.reduce((a,b)=>a+b,0),odd=set.filter(n=>n%2).length;
+    j-=0.18*Math.pow((sum-avgSum)/sumStd,2);j-=0.25*Math.abs(odd-3);
+    if(covers4(set))j+=0.3;
+    j-=gamma*popPenalty(set);
+    for(const a of avoid){let o=0;for(const n of set)if(a.includes(n))o++;if(o>2)j-=0.8*(o-2);}
+    return j;
+  };
+  const rnd=()=>1+Math.floor(Math.random()*POOL);
+  let cur=[];while(cur.length<K){const n=rnd();if(!cur.includes(n))cur.push(n);}
+  let cj=obj(cur),best=[...cur],bj=cj;const IT=7000;
+  for(let i=0;i<IT;i++){
+    const T=1.2*Math.pow(0.004,i/IT);
+    const nx=[...cur],idx=Math.floor(Math.random()*K);let n=rnd();
+    if(nx.includes(n))continue;nx[idx]=n;
+    const nj=obj(nx);
+    if(nj>cj||Math.random()<Math.exp((nj-cj)/T)){cur=nx;cj=nj;if(cj>bj){bj=cj;best=[...cur];}}
+  }
+  return{set:best.sort((a,b)=>a-b),score:bj};
+}
+async function runSmart(){
+  const btn=$('sm-btn');btn.disabled=true;
+  try{
+    if(!BT){await runBacktest();}
+    if(!BT)return;
+    btn.textContent='⏳ Fitting ensemble…';await new Promise(r=>setTimeout(r));
+    const fit=fitStack(BT.steps);
+    const draws=activeDraws(),D=draws.length;
+    const rd=parseInt($('w-rec').value)/100,al=parseInt($('w-alpha').value);
+    const Ln=computeLayers(draws,{recDecay:rd,alpha:al,allDraws:PD,tDay});
+    // final probability per ball: shrunk stacked mixture
+    const U=1/POOL,mix=new Array(POOL+1).fill(0);
+    mix.forEach((_,n)=>{if(n>0)mix[n]=fit.w[0]*U;});
+    fit.comps.forEach((c,i)=>{const p=probsFromScore(Ln.layers[c.k],c.tau);for(let n=1;n<=POOL;n++)mix[n]+=fit.w[i+1]*p[n];});
+    const pf=mix.map((m,n)=>n?(1-fit.lambda)*U+fit.lambda*m:0);
+    const logp=pf.map((p,n)=>n?Math.log(p*POOL):0); // 0 when uniform
+    SMART={pf,logp};$('wh-btn').disabled=false;
+    const sums=draws.map(d=>d.main.reduce((a,b)=>a+b,0)),avgSum=sums.reduce((a,b)=>a+b,0)/D;
+    const sumStd=Math.sqrt(sums.reduce((a,b)=>a+(b-avgSum)*(b-avgSum),0)/D)||1;
+    const gamma=parseInt($('w-pop').value)/100*1.5;
+    const sets=[];
+    for(let i=0;i<4;i++)sets.push(annealSet(logp,{gamma,avgSum,sumStd,avoid:sets.map(s=>s.set)}));
+    // crowdedness percentile vs 3000 random tickets
+    const rp=[];for(let i=0;i<3000;i++){const s=new Set();while(s.size<K)s.add(1+Math.floor(Math.random()*POOL));rp.push(popPenalty([...s]));}
+    const edge=fit.lambda>0&&fit.z>=2;
+    let h=`<div class="ib2" style="margin-top:8px"><b>Statistical edge found:</b> ${edge?'<span style="color:var(--gn)">yes</span>':'<span style="color:var(--am)">none</span>'}<br>`+
+      `Stacked layers: ${fit.comps.length?fit.comps.map((c,i)=>LAYER_NAMES[c.k]+' ('+Math.round(fit.w[i+1]*100)+'%)').join(', '):'none beat uniform'}; uniform baseline ${Math.round(fit.w[0]*100)}%.<br>`+
+      `Shrinkage λ=${fit.lambda.toFixed(1)} · out-of-sample log-score gain ${(fit.gain*1000).toFixed(2)}‰/ball (z=${fit.z.toFixed(2)}, ${fit.valN} unseen draws).<br>`+
+      `${edge?'Model probabilities deviate from uniform and are used to pick numbers.':'<b>Model collapses to uniform</b> — as theory predicts for a fair draw. Sets are therefore optimised on the part that <i>does</i> matter: not sharing the jackpot.'}</div>`;
+    sets.forEach((s,i)=>{
+      const pen=popPenalty(s.set),less=Math.round(rp.filter(x=>x>=pen).length/rp.length*100);
+      const sum=s.set.reduce((a,b)=>a+b,0),odd=s.set.filter(n=>n%2).length;
+      h+=`<div class="ct" style="margin-top:10px">Smart set ${i+1} <span class="sp2">less crowded than ${less}% of random tickets</span></div>`+
+        `<div class="balls">${s.set.map(n=>`<div class="ball cdm-b" title="model p=${(pf[n]*100).toFixed(2)}%">${n}</div>`).join('')}</div>`+
+        `<div class="chips"><span class="chip cb">∑${sum}</span><span class="chip cb">${odd}/${K-odd} O/E</span><span class="chip ${covers4(s.set)?'ct2':'ca'}">${covers4(s.set)?'✓4-Part':'!4-Part'}</span><span class="chip ${s.set.filter(n=>n<=31).length<=3?'cg':'ca'}">${s.set.filter(n=>n<=31).length} birthday-range</span></div>`;
+    });
+    h+=`<div class="fnote" style="margin-top:8px">Every ticket has the same ${'1 in 45,057,474'} jackpot chance. "Less crowded" only means fewer other players are likely to hold the same pattern, so a win would be split fewer ways.</div>`;
+    $('sm-out').innerHTML=h;
+  }finally{btn.disabled=false;btn.textContent='🧠 Re-run Smart Engine';}
+}
+
+
+// ─── COVERAGE WHEEL (greedy covering design) ───
+function nCk(n,k){if(k<0||k>n)return 0;let r=1;for(let i=1;i<=k;i++)r=r*(n-k+i)/i;return Math.round(r);}
+function buildWheel(){
+  if(!SMART){toast('Run the Smart Engine first');return;}
+  const N=parseInt($('w-wheel').value);
+  const rank=Array.from({length:POOL},(_,i)=>i+1)
+    .sort((a,b)=>(SMART.logp[b]-0.12*(b<=31?1:0))-(SMART.logp[a]-0.12*(a<=31?1:0))||((a*37)%59)-((b*37)%59)); // tie-break scatters picks instead of a consecutive block
+  const pick=rank.slice(0,N).sort((a,b)=>a-b);
+  const comb=(arr,k)=>{const out=[];(function r(s,c){if(c.length===k){out.push(c.slice());return;}for(let i=s;i<arr.length;i++){c.push(arr[i]);r(i+1,c);c.pop();}})(0,[]);return out;};
+  const idx=new Map();pick.forEach((n,i)=>idx.set(n,i));
+  const mask=a=>a.reduce((m,n)=>m|(1<<idx.get(n)),0);
+  const pc=x=>{let c=0;while(x){x&=x-1;c++;}return c;};
+  const cands=comb(pick,6),cm=cands.map(mask),tm=comb(pick,4).map(mask);
+  const unc=new Set(tm.map((_,i)=>i)),chosen=[];
+  while(unc.size){
+    let bi=-1,bc=-1;
+    for(let c=0;c<cm.length;c++){let g=0;for(const t of unc)if(pc(cm[c]&tm[t])>=3)g++;if(g>bc){bc=g;bi=c;}}
+    chosen.push(cands[bi]);for(const t of [...unc])if(pc(cm[bi]&tm[t])>=3)unc.delete(t);
+  }
+  WHEEL={pick,chosen};
+  // exact probability that ≥4 of the N numbers appear in a draw (hypergeometric)
+  let p4=0;for(let k=4;k<=6;k++)p4+=nCk(N,k)*nCk(POOL-N,6-k)/nCk(POOL,6);
+  let h=`<div class="ib2" style="margin-top:8px"><b>Wheel on ${N} numbers:</b> ${pick.join(', ')}<br>
+    <b>${chosen.length} tickets</b> (£${chosen.length*2}). Guarantee: <b>if any 4 of these ${N} numbers are drawn, at least one ticket matches ≥3</b> (£30 prize).<br>
+    Chance that happens in a given draw: <b>${(p4*100).toFixed(2)}%</b>. Cost is ${chosen.length}× a single ticket, so expected return per £ is unchanged — a wheel only smooths small wins, it does not add edge.</div>`;
+  chosen.sort((a,b)=>a[0]-b[0]||a[1]-b[1]).forEach((t,i)=>{h+=`<div class="balls" style="margin:3px 0"><span style="font-size:9px;color:var(--t3);width:16px;align-self:center">${i+1}</span>${t.map(n=>`<div class="ball cdm-b" style="width:28px;height:28px;font-size:11px">${n}</div>`).join('')}</div>`;});
+  $('wh-out').innerHTML=h;
+}
+
 // ─── MAIN ENGINE ─────────────────────────────────────────────
 function run(){
   if(PD.length<5)return;
@@ -763,51 +1106,12 @@ function run(){
   }
   const D=draws.length;
   const expGap=POOL/K;
-  const gapSig=Math.sqrt(expGap*(1-K/POOL));
   const recDecay=parseInt($('w-rec').value)/100;
   const alpha=parseInt($('w-alpha').value);
+  const L=computeLayers(draws,{recDecay,alpha,allDraws:PD,tDay});
+  const {freq,gapScore,cdmScore,cdmRanked,markovScore,nWF,nGap,nCDM,nMark,nPair,nPos,nDow,nDr}=L;
 
-  // ① Recency-weighted frequency
-  const freq=new Array(POOL+1).fill(0);
-  const wFreq=new Array(POOL+1).fill(0);
-  const lastSeen=new Array(POOL+1).fill(-1);
-  draws.forEach(({main},i)=>{
-    const w=Math.pow(1+recDecay,(i/D)*3);
-    main.forEach(n=>{freq[n]++;wFreq[n]+=w;lastSeen[n]=i;});
-  });
-
-  // ② Gap Z-score
-  const gapScore=new Array(POOL+1).fill(0);
-  for(let n=1;n<=POOL;n++){
-    const curGap=lastSeen[n]<0?D:(D-1-lastSeen[n]);
-    gapScore[n]=Math.max(0,(curGap-expGap)/gapSig);
-  }
-
-  // ③ CDM Bayesian (Compound-Dirichlet-Multinomial)
-  // Posterior expectation: E[p_n] = (alpha + freq[n]) / (alpha*POOL + D*K)
-  const sumAlpha=alpha*POOL;
-  const totalObs=D*K;
-  const cdmScore=new Array(POOL+1).fill(0);
-  for(let n=1;n<=POOL;n++){
-    cdmScore[n]=(alpha+freq[n])/(sumAlpha+totalObs);
-  }
-  // Sort by CDM score descending
-  const cdmRanked=Array.from({length:POOL},(_,i)=>i+1).sort((a,b)=>cdmScore[b]-cdmScore[a]);
-
-  // ④ Markov chain (Uint16Array for performance)
-  const trans=[];
-  for(let i=0;i<=POOL;i++)trans.push(new Uint16Array(POOL+1));
-  for(let i=0;i<D-1;i++)
-    for(const a of draws[i].main)
-      for(const b of draws[i+1].main)
-        if(a!==b&&a>=1&&a<=POOL&&b>=1&&b<=POOL)trans[a][b]++;
-  const markovScore=new Array(POOL+1).fill(0);
-  if(lastDraw)
-    for(const a of lastDraw.main)
-      if(a>=1&&a<=POOL)
-        for(let b=1;b<=POOL;b++)markovScore[b]+=trans[a][b];
-
-  // ⑤ Co-occurrence pairs
+  // pair table (display + set-builder affinity)
   const pairs={};
   draws.forEach(({main})=>{
     const s=[...main].sort((a,b)=>a-b);
@@ -816,52 +1120,6 @@ function run(){
         const k=s[i]+'_'+s[j];pairs[k]=(pairs[k]||0)+1;
       }
   });
-  const pairAff=new Array(POOL+1).fill(0);
-  for(const[k,cnt]of Object.entries(pairs)){
-    const[a,b]=k.split('_').map(Number);pairAff[a]+=cnt;pairAff[b]+=cnt;
-  }
-
-  // ⑦ Day-of-week bias
-  const dowScore=new Array(POOL+1).fill(0);
-  if(aOn('dow')&&tDay!=='all'){
-    const other=tDay==='Wed'?'Sat':'Wed';
-    const tD=PD.filter(d=>d.day&&d.day.toLowerCase().startsWith(tDay.toLowerCase()));
-    const oD=PD.filter(d=>d.day&&d.day.toLowerCase().startsWith(other.toLowerCase()));
-    if(tD.length>=10&&oD.length>=10){
-      const tF=new Array(POOL+1).fill(0),oF=new Array(POOL+1).fill(0);
-      tD.forEach(({main})=>main.forEach(n=>{if(n>=1&&n<=POOL)tF[n]++;}));
-      oD.forEach(({main})=>main.forEach(n=>{if(n>=1&&n<=POOL)oF[n]++;}));
-      const tT=tD.length*K,oT=oD.length*K;
-      for(let n=1;n<=POOL;n++){const tR=tF[n]/tT,oR=oF[n]/oT;if(oR>0)dowScore[n]=Math.max(0,(tR-oR)/oR);}
-    }
-  }
-
-  // ⑧ Positional order statistics
-  const posFreq=Array.from({length:K},()=>new Uint16Array(POOL+1));
-  draws.forEach(({main})=>{
-    const s=[...main].sort((a,b)=>a-b);
-    s.forEach((n,p)=>{if(n>=1&&n<=POOL)posFreq[p][n]++;});
-  });
-  const posScore=new Array(POOL+1).fill(0);
-  for(let n=1;n<=POOL;n++){
-    const tot=posFreq.reduce((a,pf)=>a+pf[n],0);
-    if(tot>0)posScore[n]=Math.max(...posFreq.map(pf=>pf[n]))/tot;
-  }
-
-  // ⑨ Digital root + last-digit bias
-  const drFreq=new Array(10).fill(0);
-  const ldFreq=new Array(10).fill(0);
-  draws.forEach(({main})=>main.forEach(n=>{drFreq[dRoot(n)]++;ldFreq[n%10]++;}));
-  const drExp=D*K/9;
-  const ldExp=D*K/10;
-  const drScore=new Array(POOL+1).fill(0);
-  for(let n=1;n<=POOL;n++){
-    const dr=dRoot(n);
-    const drZ=Math.max(0,(drExp-drFreq[dr])/Math.sqrt(Math.max(drExp,1)));
-    const ld=n%10;
-    const ldZ=Math.max(0,(ldExp-ldFreq[ld])/Math.sqrt(Math.max(ldExp,1)));
-    drScore[n]=(drZ+ldZ)/2;
-  }
 
   // Chi-squared
   const expected=K*D/POOL;
@@ -874,26 +1132,8 @@ function run(){
   const avgSum=sums.reduce((a,b)=>a+b,0)/D;
   const sumStd=Math.sqrt(sums.map(s=>(s-avgSum)*(s-avgSum)).reduce((a,b)=>a+b,0)/D)||1;
 
-  // Normalize all scores
-  const nWF=norm(wFreq),nGap=norm(gapScore),nCDM=norm(cdmScore),nMark=norm(markovScore),
-        nPair=norm(pairAff),nPos=norm(posScore),nDow=norm(dowScore),nDr=norm(drScore);
-
-  const aW2={
-    freq:aOn('freq')?aW('w-freq'):0,
-    gap:aOn('gap')?aW('w-gap'):0,
-    cdm:aOn('cdm')?aW('w-cdm'):0,
-    markov:aOn('markov')?aW('w-markov'):0,
-    pair:aOn('pair')?aW('w-pair'):0,
-    dow:aOn('dow')?aW('w-dow'):0,
-    pos:aOn('pos')?aW('w-pos'):0,
-    dr:aOn('dr')?aW('w-dr'):0
-  };
-  const totalW=Object.values(aW2).reduce((a,b)=>a+b,0)||1;
-
-  const compScore=new Array(POOL+1).fill(0);
-  for(let n=1;n<=POOL;n++)
-    compScore[n]=(aW2.freq*nWF[n]+aW2.gap*nGap[n]+aW2.cdm*nCDM[n]+
-      aW2.markov*nMark[n]+aW2.pair*nPair[n]+aW2.pos*nPos[n]+aW2.dow*nDow[n]+aW2.dr*nDr[n])/totalW;
+  const aW2=getWeights();
+  const compScore=combine(L,aW2);
 
   const ranked=Array.from({length:POOL},(_,i)=>i+1).sort((a,b)=>compScore[b]-compScore[a]);
   const wComb=aOn('comb')?aW('w-comb'):0;
@@ -1000,7 +1240,7 @@ function run(){
 
   function setScore(set){
     const avg=set.reduce((a,n)=>a+compScore[n],0)/K;
-    return Math.min(99,Math.round(avg*100+42));
+    return Math.round(avg*100); // relative model score 0–100, NOT a win probability
   }
 
   function setChips(set){
